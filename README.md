@@ -42,6 +42,8 @@ Use the Run-Chicken app to set these schedules, or disable them in the app and u
 
 ### Home Assistant 2026.12.2 Marketplace
 
+[![Open farooqu/ha-run-chicken in Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=farooqu&repository=ha-run-chicken&category=integration)
+
 1. Go to **Settings → Marketplace → Add from link**. Connect GitHub when prompted.
 2. Enter `https://github.com/farooqu/ha-run-chicken`. If asked for a type, select **Integration**.
 3. Open **Run-Chicken**, select **Install**, and restart Home Assistant when prompted. Marketplace installs the fork's default branch source while the fork has no GitHub releases; no ZIP release is needed.
