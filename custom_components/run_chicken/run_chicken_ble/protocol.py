@@ -156,15 +156,8 @@ class RunChickenProtocol(abc.ABC):
         # are leftovers from an earlier mode.
         open_time = None if open_mode in MANUAL_MODES else next_at(payload[21], payload[22])
         close_time = None if close_mode in MANUAL_MODES else next_at(payload[23], payload[24])
-        # Right after an operation the door already reports the following day's
-        # time, which can still lie a few minutes ahead of its clock. An open
-        # door opens next only after it has closed, and vice versa.
-        door_state = self.parse_door_state(payload)
-        if open_time and close_time:
-            if door_state is RunChickenDoorState.OPEN and open_time < close_time:
-                open_time += dt.timedelta(days=1)
-            elif door_state is RunChickenDoorState.CLOSED and close_time < open_time:
-                close_time += dt.timedelta(days=1)
+        # Position does not tell us which scheduled operation already ran:
+        # a manual command can put the door in either position before either time.
 
         return RunChickenSchedule(
             latitude=lat if has_location else None,

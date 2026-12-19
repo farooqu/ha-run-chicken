@@ -10,8 +10,6 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from bleak import BleakClient
-from bleak_retry_connector import establish_connection
 from homeassistant.components.bluetooth import async_ble_device_from_address
 from homeassistant.const import Platform
 from homeassistant.exceptions import ConfigEntryNotReady
@@ -57,30 +55,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: RunChickenConfigEntry) -
         _LOGGER.info("Run-Chicken raw-byte recording enabled, writing to %s", recording_path)
 
     door_coordinator = RunChickenCoordinator(hass, entry, device)
-    await door_coordinator.async_init()
-    entry.runtime_data = door_coordinator
-
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    try:
+        await door_coordinator.async_init()
+        entry.runtime_data = door_coordinator
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    except BaseException:
+        await device.async_disconnect()
+        raise
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: RunChickenConfigEntry) -> bool:
     """Unload a config entry."""
-    # Stop auto-reconnect and drop the connection before tearing down.
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
     await entry.runtime_data.device.async_disconnect()
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-
-
-# Remove entry and ensure the device will be disconnected
-async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Handle removal of an entry."""
-    address = entry.unique_id
-    if address is None:
-        msg = "No address found for Run-Chicken device during removal."
-        raise ValueError(msg)
-    ble_device = async_ble_device_from_address(hass, address)
-    if ble_device is None:
-        _LOGGER.debug("Run-Chicken device %s not available; nothing to disconnect", address)
-        return
-    client = await establish_connection(BleakClient, ble_device, ble_device.address)
-    await client.disconnect()
+    return True

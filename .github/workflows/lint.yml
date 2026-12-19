@@ -22,14 +22,13 @@ jobs:
         uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
         with:
           enable-cache: true
+          python-version: "3.14"
 
-      # Run only ruff (latest). The lint job doesn't import the project, so
-      # avoid a full `uv run` project sync.
       - name: Lint
-        run: uvx ruff check .
+        run: uv run --locked ruff check .
 
       - name: Format
-        run: uvx ruff format . --check
+        run: uv run --locked ruff format . --check
 
   ty:
     name: "ty"
@@ -52,3 +51,6 @@ jobs:
       # pinned via the dev dependency group in uv.lock.
       - name: Type check
         run: uv run ty check custom_components/
+
+      - name: Run integration regression tests
+        run: uv run --locked --group test python -m unittest discover -s tests

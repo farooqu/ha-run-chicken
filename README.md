@@ -40,27 +40,23 @@ Use the Run-Chicken app to set these schedules, or disable them in the app and u
 
 ## 🚀 Installation
 
-You can install via HACS (Custom repository) or manually.
+### Home Assistant 2026.12.2 Marketplace
 
-### ~~Option A: HACS (Recommended)~~ Not in HACS yet!
-1. In Home Assistant, install HACS if you don’t already have it: https://hacs.xyz/
-2. HACS → Integrations → three‑dot menu → Custom repositories.
-3. Add this repository URL and select category “Integration”.
-4. Find “Run‑Chicken” in HACS and click Install.
-5. Restart Home Assistant when prompted.
+1. Go to **Settings → Marketplace → Add from link**. Connect GitHub when prompted.
+2. Enter `https://github.com/farooqu/ha-run-chicken`. If asked for a type, select **Integration**.
+3. Open **Run-Chicken**, select **Install**, and restart Home Assistant when prompted. Marketplace installs the fork's default branch source while the fork has no GitHub releases; no ZIP release is needed.
 
-### Option B: Manual
-1. Copy the folder `custom_components/run_chicken` from this repository into your Home Assistant config directory: `<config>/custom_components/run_chicken`
-2. Restart Home Assistant.
+If you already use Run-Chicken, back up Home Assistant and your current `custom_components/run_chicken` folder first. If Marketplace reports that the upstream repository owns `run_chicken`, remove that repository's installation without deleting the door's integration entry in **Devices & Services**. Both versions use the same domain and Bluetooth address so the existing entry, device and cover entity can be reused. Do not add the door again.
 
-**Tip:** If you have the Terminal & SSH add-ons installed, `cd` to the `custom_components` directory and run:
-```bash
-wget -O - https://github.com/bkanuka/ha-run-chicken/archive/refs/heads/main.tar.gz | tar --strip-components=2 -zxf - ha-run-chicken-main/custom_components
-```
+For a manual install, replace `<config>/custom_components/run_chicken` with the entire `custom_components/run_chicken` folder from this fork, then restart Home Assistant. Do not merge the two folders.
+
+### Rollback
+
+Uninstall the fork in Marketplace if it manages the files, then restore the previous `custom_components/run_chicken` folder from your backup (or reinstall the previous repository version). Keep the existing Run-Chicken entry in **Devices & Services**, restart Home Assistant, and check the original cover. Fork-only sensors will stop updating; reinstalling the old integration does not alter the door's built-in schedule.
 
 ## 🛠️ Setup
 
-After installation and restart:
+After installation and restart, if you don't already have a Run-Chicken entry:
 
 1. Go to Settings → Devices & Services → Add Integration.
 2. Search for "Run‑Chicken".
@@ -72,12 +68,14 @@ Notes:
 
 ## 🔋 Battery & Connection
 
-The door reports its battery voltage; the integration shows it as a percentage (alkaline 2x AA discharge curve), as idle voltage and as voltage under motor load (the reading taken during the last door movement). The voltage scale was calibrated on one T50 against a multimeter and the official app (which reads ~0.35 V higher than a multimeter).
+The integration reports estimated battery percentage (alkaline 2× AA), idle voltage and voltage under motor load, when the door provides that reading. The voltage scale was calibrated on two T-50 doors.
 
 By default the integration keeps a persistent Bluetooth connection, so state changes arrive instantly. Under **Settings → Devices & Services → Run‑Chicken → Configure** you can turn that off:
 
-- **Poll only after scheduled opening/closing** (default when not persistent): connects ~3 minutes after each scheduled operation and for commands from Home Assistant, i.e. about twice a day. In manual mode the door is polled once a day.
-- Otherwise it polls on a fixed interval (5–60 minutes).
+- **Poll only after scheduled opening/closing** (default when not persistent): connects about 3 minutes after each time the door reports. The door's own schedule still drives movement; Home Assistant only checks the result. If the door reports no schedule, the integration checks about once a day. A failed check retries after about 15 minutes.
+- Turn scheduled polling off to use a fixed **Poll interval** of 5–60 minutes (default 15). This is useful for firmware that does not report the schedule.
+
+Use the existing cover's **Open** and **Close** controls at any time. Run `homeassistant.update_entity` on that cover for an on-demand state and battery refresh. A failed read shows the cover position as unknown until confirmed by a later read or notification. You can still send a command to reconnect; sending a command by itself does not confirm the door moved.
 
 Every Bluetooth connection makes the door play a short tune and light its blue LED (on connect and again on disconnect), so fewer connections are kinder to both the batteries and the neighbours. Commands without a persistent connection take about 2 seconds to reach the door.
 
@@ -91,14 +89,13 @@ To record it:
 2. Turn on **"Record raw door data to a file"** and submit. The integration reloads automatically.
 3. Reproduce the issue (open/close the door, wait for a state update, etc.).
 4. Find the log file in your Home Assistant config folder, named `run_chicken_<address>.log` (e.g. `run_chicken_aabbccddeeff.log`). You can retrieve it with the File Editor or Samba add-on, or from the host shell under `/config`.
-5. Attach the file to a [GitHub issue](https://github.com/bkanuka/ha-run-chicken/issues). **Turn the option back off** when you're done — it keeps appending while enabled.
+5. For Bluetooth or door model problems that also affect upstream, attach the file to an [upstream GitHub issue](https://github.com/bkanuka/ha-run-chicken/issues). **Turn the option back off** when you're done — it keeps appending while enabled.
 
 Each line is a single message, formatted as `<UTC timestamp> <RX|TX> <base64 payload>`, where `RX` is data received from the door and `TX` is data sent to it. The bytes are base64-encoded so the file stays plain text and safe to paste.
 
 ## ✔️ To-Do
 
 - [x] Open / Close control and reporting
-- [ ] HACS integration
 - [x] Battery level reporting
 - [ ] Additional diagnostics and improved pairing UX
 
@@ -108,6 +105,6 @@ This project is licensed under the MIT License. See `LICENSE` for details.
 
 ## 🫶 Acknowledgements
 
+- Based on [bkanuka/ha-run-chicken](https://github.com/bkanuka/ha-run-chicken), with battery, schedule and on-demand polling work by [Sandy in upstream PR #61](https://github.com/bkanuka/ha-run-chicken/pull/61).
 - Inspired by the Home Assistant integration blueprint and community examples
 - Not affiliated with or endorsed by Run‑Chicken; all trademarks are the property of their respective owners
-

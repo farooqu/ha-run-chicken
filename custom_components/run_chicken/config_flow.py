@@ -18,6 +18,7 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import callback
+from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from .const import (
     CONF_PERSISTENT_CONNECTION,
@@ -138,8 +139,8 @@ class RunChickenConfigFlow(ConfigFlow, domain=DOMAIN):
         # Assistant's own config-flow convention of catch-all -> "unknown").
         # noinspection PyBroadException
         try:
-            await device.async_get_client()
-        except (BleakError, TimeoutError):
+            await device.poll_device()
+        except (BleakError, TimeoutError, UpdateFailed):
             _LOGGER.debug("Could not connect to Run-Chicken device %s", address, exc_info=True)
             return "cannot_connect"
         except Exception:

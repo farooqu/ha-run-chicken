@@ -6,8 +6,10 @@ import asyncio
 import logging
 import statistics
 from collections import deque
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
+from bleak.exc import BleakError
 from bleak_retry_connector import (
     BleakClientWithServiceCache,
     establish_connection,
@@ -19,7 +21,7 @@ from .models import RunChickenDeviceData
 from .protocol import READ_CHAR_UUID, WRITE_CHAR_UUID, RunChickenProtocol
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import AsyncIterator, Callable
 
     from bleak import BleakClient, BLEDevice
 
@@ -58,7 +60,7 @@ class RunChickenDevice:
         self.ble_device: BLEDevice = ble_device
         self._client: BleakClient | None = client
         # Stored so notifications can be re-subscribed on every reconnect.
-        self._notification_callback: Callable | None = None
+        self.notification_callback: Callable | None = None
         # Invoked on an unexpected disconnect so the owner can reconnect (which
         # re-subscribes notifications). Read at disconnect time, so it is safe to
         # assign any time before the connection drops.
@@ -72,11 +74,9 @@ class RunChickenDevice:
         # Connection strategy: stay connected (push updates, more battery use) or
         # connect on demand and release shortly after each operation.
         self.persistent: bool = True
+        self._operation_lock = asyncio.Lock()
         self._release_handle: asyncio.TimerHandle | None = None
         self._release_deadline: float = 0.0
-        # Set while we drop the link on purpose in on-demand mode, so the
-        # disconnect callback doesn't trigger a reconnect.
-        self._releasing = False
 
         # Recent idle battery readings, for smoothing.
         self._battery_readings: deque[int] = deque(maxlen=BATTERY_SMOOTHING_READINGS)
@@ -104,32 +104,42 @@ class RunChickenDevice:
 
     # --- Connection management ---
 
-    async def async_get_client(self) -> BleakClient:
+    @asynccontextmanager
+    async def _operation(self, release_delay: float) -> AsyncIterator[BleakClient]:
+        """Serialize GATT operations with disconnect and release the link on error."""
+        async with self._operation_lock:
+            self._cancel_release()
+            try:
+                yield await self._async_get_client()
+            except BaseException:
+                await self._async_drop_connection()
+                raise
+            else:
+                self._schedule_release(release_delay)
+
+    async def _async_get_client(self) -> BleakClient:
         """
         Return a live client, connecting or reconnecting on demand.
 
         Reuses the current connection while it is healthy. Raises ``UpdateFailed``
         if the device is shutting down or a connection cannot be established.
         """
-        # Any operation keeps the link up; a release is re-armed when it ends.
-        self._cancel_release()
-
-        if self._client is not None and self._client.is_connected:
-            return self._client
-
         if self._expected_disconnect:
             msg = "Run-Chicken device is shutting down."
             raise UpdateFailed(msg)
 
+        if self._client is not None and self._client.is_connected:
+            return self._client
+
         def on_disconnect(disconnected_client: BleakClient) -> None:
-            self._client = None
-            if self._expected_disconnect or self._releasing:
-                _LOGGER.debug("Device %s disconnected as requested", disconnected_client.address)
+            # Ignore callbacks from a client we already detached intentionally.
+            if self._client is not disconnected_client:
                 return
+            self._client = None
             _LOGGER.warning("Device %s disconnected unexpectedly", disconnected_client.address)
             # Notifications die with the connection; in persistent mode ask the
             # owner to reconnect. In on-demand mode the next poll reconnects.
-            if self.persistent and self.disconnect_callback is not None:
+            if self.persistent and not self._expected_disconnect and self.disconnect_callback is not None:
                 self.disconnect_callback()
 
         _LOGGER.debug("Getting BleakClient for Run-Chicken door: %s", self.ble_device.address)
@@ -146,7 +156,12 @@ class RunChickenDevice:
 
         # Re-subscribe notifications so push updates resume after a reconnect, and
         # so we catch any state the door pushes in reply to the hello below.
-        await self._async_subscribe_notifications()
+        if self.notification_callback is not None:
+            read_char = client.services.get_characteristic(READ_CHAR_UUID)
+            if read_char is None:
+                msg = f"Read characteristic {READ_CHAR_UUID} not found on device."
+                raise UpdateFailed(msg)
+            await client.start_notify(read_char, self.notification_callback)
 
         # The official apps send a session-init "hello" right after connecting;
         # we do the same for every model, once per connection. The GIANT needs
@@ -156,7 +171,7 @@ class RunChickenDevice:
 
         return client
 
-    def schedule_release(self, delay: float) -> None:
+    def _schedule_release(self, delay: float) -> None:
         """
         In on-demand mode, disconnect ``delay`` seconds from now.
 
@@ -173,7 +188,7 @@ class RunChickenDevice:
         self._cancel_release()
         self._release_deadline = deadline
         self._release_handle = loop.call_at(
-            deadline, lambda: loop.create_task(self._async_release(), name="run_chicken_release")
+            deadline, lambda: loop.create_task(self._async_release(deadline), name="run_chicken_release")
         )
 
     def _cancel_release(self) -> None:
@@ -181,65 +196,41 @@ class RunChickenDevice:
             self._release_handle.cancel()
             self._release_handle = None
 
-    async def _async_release(self) -> None:
+    async def _async_release(self, deadline: float) -> None:
         """Drop the on-demand connection to save the door's battery."""
-        self._release_handle = None
-        client = self._client
-        if client is None or not client.is_connected:
-            return
-        _LOGGER.debug("Releasing on-demand connection to %s", client.address)
-        self._releasing = True
-        try:
-            await client.disconnect()
-        finally:
-            self._client = None
-            self._releasing = False
+        async with self._operation_lock:
+            if self._release_handle is not None and deadline == self._release_deadline:
+                await self._async_drop_connection()
 
     async def async_disconnect(self) -> None:
         """Disconnect and suppress auto-reconnect; used during teardown."""
-        self._cancel_release()
         self._expected_disconnect = True
+        async with self._operation_lock:
+            await self._async_drop_connection()
+
+    async def _async_drop_connection(self) -> None:
+        """Detach the current client before disconnecting it intentionally."""
+        self._cancel_release()
+        self._release_deadline = 0.0
         client = self._client
         self._client = None
         if client is not None and client.is_connected:
-            await client.disconnect()
-
-    # --- Push notifications ---
-
-    async def register_notification_callback(self, callback: Callable) -> None:
-        """
-        Register a callback for device notifications.
-
-        Notifications are only delivered over a live connection, so the callback
-        is stored and automatically re-subscribed whenever the device reconnects.
-        """
-        self._notification_callback = callback
-        await self._async_subscribe_notifications()
-
-    async def _async_subscribe_notifications(self) -> None:
-        """Subscribe the stored notification callback on the current client, if any."""
-        if self._notification_callback is None or self._client is None:
-            return
-        read_char = self._client.services.get_characteristic(READ_CHAR_UUID)
-        if read_char is None:
-            _LOGGER.warning("Read characteristic %s not found; cannot subscribe to notifications", READ_CHAR_UUID)
-            return
-        await self._client.start_notify(read_char, self._notification_callback)
-        _LOGGER.debug("Subscribed to Run-Chicken notifications on %s", self._client.address)
+            try:
+                await client.disconnect()
+            except (BleakError, TimeoutError):
+                _LOGGER.warning("Could not disconnect Run-Chicken %s", client.address, exc_info=True)
 
     # --- Reading state ---
 
     @retry_bluetooth_connection_error()
     async def poll_device(self) -> RunChickenDeviceData:
         """Connect to the device, read its raw state payload, and return a fresh snapshot."""
-        client = await self.async_get_client()
-        char = client.services.get_characteristic(READ_CHAR_UUID)
-        if char is None:
-            msg = f"Read characteristic {READ_CHAR_UUID} not found on device."
-            raise UpdateFailed(msg)
-        payload = await client.read_gatt_char(char)
-        self.schedule_release(RELEASE_AFTER_POLL_SECONDS)
-        return self.data_from_bytes(payload)
+        async with self._operation(RELEASE_AFTER_POLL_SECONDS) as client:
+            char = client.services.get_characteristic(READ_CHAR_UUID)
+            if char is None:
+                msg = f"Read characteristic {READ_CHAR_UUID} not found on device."
+                raise UpdateFailed(msg)
+            return self.data_from_bytes(await client.read_gatt_char(char))
 
     def data_from_bytes(self, payload: bytes | bytearray) -> RunChickenDeviceData:
         """Build a fresh state snapshot from a raw device payload."""
@@ -266,25 +257,17 @@ class RunChickenDevice:
     @retry_bluetooth_connection_error()
     async def async_open(self) -> None:
         """Open the Run-Chicken door."""
-        await self._async_send_command(self.protocol.open_packet())
-        self.schedule_release(RELEASE_AFTER_COMMAND_SECONDS)
+        async with self._operation(RELEASE_AFTER_COMMAND_SECONDS) as client:
+            await self._async_send_command(self.protocol.open_packet(), client)
 
     @retry_bluetooth_connection_error()
     async def async_close(self) -> None:
         """Close the Run-Chicken door."""
-        await self._async_send_command(self.protocol.close_packet())
-        self.schedule_release(RELEASE_AFTER_COMMAND_SECONDS)
+        async with self._operation(RELEASE_AFTER_COMMAND_SECONDS) as client:
+            await self._async_send_command(self.protocol.close_packet(), client)
 
-    async def _async_send_command(self, packet: bytes, client: BleakClient | None = None) -> None:
-        """
-        Write a command frame to the door, recording it when recording is on.
-
-        Connects (or reconnects) first, unless a freshly established ``client`` is
-        supplied — as it is for the session-init "hello", which is sent from
-        within the connection setup itself.
-        """
-        if client is None:
-            client = await self.async_get_client()
+    async def _async_send_command(self, packet: bytes, client: BleakClient) -> None:
+        """Write a command frame on the current link and record it if enabled."""
         if self.raw_recorder is not None:
             self.raw_recorder("TX", packet)
         await client.write_gatt_char(WRITE_CHAR_UUID, packet)

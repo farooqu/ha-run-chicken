@@ -26,7 +26,7 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
 )
-from .run_chicken_ble.models import RunChickenDeviceData
+from .run_chicken_ble.models import RunChickenDeviceData, RunChickenDoorState
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -85,10 +85,9 @@ class RunChickenCoordinator(DataUpdateCoordinator[RunChickenDeviceData]):
         # Reconnect on an unexpected disconnect; the closure reads the callback
         # at disconnect time, so setting it before the first refresh is fine.
         self.device.disconnect_callback = self._schedule_reconnect
+        self.device.notification_callback = self._handle_notification
 
         await self.async_config_entry_first_refresh()
-
-        await self.device.register_notification_callback(self._handle_notification)
 
         if self.poll_on_schedule:
             self.config_entry.async_on_unload(self.async_add_listener(self._schedule_next_poll))
@@ -115,7 +114,7 @@ class RunChickenCoordinator(DataUpdateCoordinator[RunChickenDeviceData]):
     def _next_poll_time(self) -> datetime:
         """Pick when to connect next: just after the next scheduled operation."""
         now = dt_util.utcnow()
-        if not self.last_update_success or self.data is None:
+        if not self.last_update_success or self.data is None or self.data.door_state is RunChickenDoorState.UNKNOWN:
             return now + POLL_RETRY
         schedule = self.data.schedule
         if schedule is None or (schedule.open_time is None and schedule.close_time is None):
@@ -132,7 +131,20 @@ class RunChickenCoordinator(DataUpdateCoordinator[RunChickenDeviceData]):
     def _schedule_next_poll(self) -> None:
         """(Re)arm the single pending poll timer from the latest data."""
         target = self._next_poll_time()
-        if self._unsub_poll is not None and target == self._next_poll:
+        # An early command/refresh can return a frame with tomorrow's time
+        # during the post-movement grace period. A failed refresh likewise
+        # shouldn't postpone an earlier pending check.
+        if (
+            self._next_poll is not None
+            and self._next_poll <= target
+            and (not self.last_update_success or self._next_poll <= dt_util.utcnow() + POLL_AFTER_EVENT)
+        ):
+            return
+        self._arm_poll(target)
+
+    @callback
+    def _arm_poll(self, target: datetime) -> None:
+        if target == self._next_poll:
             return
         self._cancel_poll()
         self._next_poll = target
@@ -144,15 +156,18 @@ class RunChickenCoordinator(DataUpdateCoordinator[RunChickenDeviceData]):
         if self._unsub_poll is not None:
             self._unsub_poll()
             self._unsub_poll = None
+        self._next_poll = None
 
-    async def _async_scheduled_poll(self, _now: datetime) -> None:
+    async def _async_scheduled_poll(self, scheduled_at: datetime) -> None:
         """Timer callback: poll the door, then re-arm for the next operation."""
+        if scheduled_at != self._next_poll:
+            return
         self._unsub_poll = None
         self._next_poll = None
+        # HA skips listeners when consecutive polls fail. Arm a retry now so
+        # the listener can replace it on success and unload can always cancel it.
+        self._arm_poll(dt_util.utcnow() + POLL_RETRY)
         await self.async_refresh()
-        # Listeners re-arm on success; make sure a timer exists on failure too.
-        if self._unsub_poll is None:
-            self._schedule_next_poll()
 
     def _handle_notification(self, _gatt_char: BleakGATTCharacteristic, payload: bytearray) -> None:
         """Push a device notification payload into the coordinator."""

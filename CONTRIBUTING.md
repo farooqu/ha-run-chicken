@@ -10,7 +10,7 @@ Pull requests are the best way to propose changes to the codebase.
 1. Fork the repo and create your branch from `main`.
 2. If you've changed something, update the documentation.
 3. Make sure your code lints (using `scripts/lint`).
-4. Test your contribution.
+4. Run the integration regression tests: `uv run --locked --group test python -m unittest discover -s tests`.
 5. Issue that pull request!
 
 ## Any contributions you make will be under the MIT Software License

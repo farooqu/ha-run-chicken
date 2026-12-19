@@ -70,9 +70,14 @@ class RunChickenCoverEntity(CoordinatorEntity[RunChickenCoordinator], CoverEntit
         )
 
     @property
+    def available(self) -> bool:
+        """Accept commands even when the last BLE poll failed."""
+        return True
+
+    @property
     def is_closed(self) -> bool | None:
         """Return None if status is unknown, True if closed, else False."""
-        if self.coordinator.data.door_state is RunChickenDoorState.UNKNOWN:
+        if not self.coordinator.last_update_success or self.coordinator.data.door_state is RunChickenDoorState.UNKNOWN:
             return None
         return self.coordinator.data.door_state is RunChickenDoorState.CLOSED
 
@@ -83,9 +88,3 @@ class RunChickenCoverEntity(CoordinatorEntity[RunChickenCoordinator], CoverEntit
     async def async_close_cover(self, **kwargs: Any) -> None:  # noqa: ARG002
         """Close the coop door (the device reconnects first if needed)."""
         await self.run_chicken_device.async_close()
-
-    def _handle_coordinator_update(self) -> None:
-        """Handle data update."""
-        _LOGGER.debug("Received data update from coordinator: %s", self.coordinator.data)
-        self._attr_is_closed = self.coordinator.data.door_state is RunChickenDoorState.CLOSED
-        self.async_write_ha_state()

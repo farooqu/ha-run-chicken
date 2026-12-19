@@ -25,6 +25,10 @@ dependencies = [
     "voluptuous>=0.15.2",
 ]
 
+[dependency-groups]
+# Home Assistant loads these USB/ESPHome requirements when Bluetooth is imported.
+test = ["aiousbwatcher==1.1.2", "serialx==1.8.0", "aioesphomeapi==45.3.1"]
+
 # Don't build or install the project itself; uv only manages the dev environment.
 [tool.uv]
 package = false
